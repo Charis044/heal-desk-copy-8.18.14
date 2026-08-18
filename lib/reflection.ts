@@ -119,3 +119,102 @@ export function buildGrowthFindings(
   const area = detectArea(input) ?? "自我觉察";
   return { growth_insight: insight, growth_area: area };
 }
+
+// ============================================================
+// LLM 版「AI 共情」+「AI 发现」：优先用 AI 基于真实内容生成，
+// 失败 / 未配置时由调用方回退到上面的规则版。
+// 注意：growth_area 仍由规则版生成（它参与评分，保持评分稳定）。
+// ============================================================
+
+const AI_REFLECTION_SYSTEM_PROMPT = `你是「韧芽」日记应用的陪伴助手。用户刚写下一条日记，请给出两样东西，只输出一个 JSON 对象。
+
+输出 JSON 结构：
+{
+  "ai_response": "一句共情回应（10~40字）：承认这份情绪 + 肯定愿意把它写下来。不强行正向、不做建议、不贴标签。",
+  "growth_insight": "一句「发现」（20~60字）：结合这次正文与历史情绪，诚实地点出正在发生的变化。如果这次还没表现出成长，就如实说『答案还不一定出现，也没关系』，但要用贴合这次内容的话说，不要固定句式。"
+}
+
+要求：
+1. 情绪没有好坏，不要因为负面情绪就说状态差。
+2. 不给人定性、不贴标签、不说「你应该」。
+3. 所有内容基于这次日记，禁止编造。
+4. 只输出 JSON 对象，不要其他文字、不要 markdown 代码块。`;
+
+export interface AiReflection {
+  ai_response: string;
+  growth_insight: string;
+}
+
+function parseAiReflection(raw: string): AiReflection | null {
+  const extract = (() => {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      /* ignore */
+    }
+    const m = raw.match(/\{[\s\S]*\}/);
+    if (m) {
+      try {
+        return JSON.parse(m[0]);
+      } catch {
+        /* ignore */
+      }
+    }
+    return null;
+  })();
+  if (!extract || typeof extract !== "object") return null;
+
+  const o = extract as Record<string, unknown>;
+  const ai_response = String(o.ai_response ?? "").trim();
+  const growth_insight = String(o.growth_insight ?? "").trim();
+  if (!ai_response || !growth_insight) return null;
+  return { ai_response, growth_insight };
+}
+
+/**
+ * 尝试用 LLM 生成「AI 共情」+「AI 发现」。任何失败（未配置 / 超时 / 解析失败）
+ * 返回 null，由调用方回退到规则版。
+ */
+export async function tryBuildAiReflection(params: {
+  emotion: EmotionKey;
+  content: string;
+  input: ReflectionInput;
+  historyEmotions: EmotionKey[];
+}): Promise<AiReflection | null> {
+  const historySummary =
+    params.historyEmotions.length > 0
+      ? `历史情绪（按记录顺序）：${params.historyEmotions.join("、")}`
+      : "（这是用户写下的第一条日记，没有历史）";
+
+  const userPrompt = [
+    `情绪：${getEmotion(params.emotion).label}`,
+    `正文：${params.content.trim()}`,
+    "三问复盘：",
+    params.input.lesson.trim()
+      ? `- 学到了什么：${params.input.lesson.trim()}`
+      : "- 学到了什么：（未填）",
+    params.input.next_action.trim()
+      ? `- 下次怎么办：${params.input.next_action.trim()}`
+      : "- 下次怎么办：（未填）",
+    params.input.growth_evidence.trim()
+      ? `- 比以前强在哪：${params.input.growth_evidence.trim()}`
+      : "- 比以前强在哪：（未填）",
+    historySummary,
+  ].join("\n");
+
+  const { aiChatCompletion } = await import("./ai-upstream");
+
+  const result = await aiChatCompletion({
+    messages: [
+      { role: "system", content: AI_REFLECTION_SYSTEM_PROMPT },
+      { role: "user", content: userPrompt },
+    ],
+    temperature: 0.5,
+    maxTokens: 512,
+    jsonMode: true,
+    timeoutMs: 20000,
+  });
+
+  if (!result.ok) return null;
+  return parseAiReflection(result.content);
+}

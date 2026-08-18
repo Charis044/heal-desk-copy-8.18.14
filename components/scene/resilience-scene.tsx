@@ -20,7 +20,10 @@ import {
   type JournalRecord,
 } from "@/components/journal/journal-record"
 import { useVinylAudio } from "@/components/audio/audio-library"
-import { syncJournalToBackend } from "@/lib/backend-bridge"
+import {
+  deleteJournalFromBackend,
+  syncJournalToBackend,
+} from "@/lib/backend-bridge"
 import { useRouter } from "next/navigation"
 import Onboarding from "@/components/windfall/Onboarding"
 import { getProfile, saveProfile } from "@/lib/api"
@@ -126,6 +129,8 @@ export function ResilienceScene() {
             onClose={() => setIsJournalOpen(false)}
             onSave={(pages: string[]) => {
               const now = new Date().toISOString()
+              const recordId = editingRecord?.id ?? window.crypto.randomUUID()
+              const recordBackendId = editingRecord?.backendId
 
               setRecords((currentRecords) => {
                 const nextRecords = editingRecord
@@ -137,7 +142,7 @@ export function ResilienceScene() {
                   : [
                       ...currentRecords,
                       {
-                        id: window.crypto.randomUUID(),
+                        id: recordId,
                         pages,
                         emotion: selectedEmotion,
                         sequence: newSequence,
@@ -150,14 +155,33 @@ export function ResilienceScene() {
                 return nextRecords
               })
 
-              // 镜像到后端日记仓，供「成长分析」读取真实数据（尽力而为，失败不影响本地体验）
-              void syncJournalToBackend(pages, selectedEmotion)
+              // 镜像到后端日记仓（编辑走 PATCH、新建走 POST，回写 backendId；失败不影响本地）
+              void syncJournalToBackend({
+                id: recordId,
+                pages,
+                emotion: selectedEmotion,
+                backendId: recordBackendId,
+              }).then((backendId) => {
+                if (!backendId) return
+                setRecords((currentRecords) => {
+                  const nextRecords = currentRecords.map((record) =>
+                    record.id === recordId ? { ...record, backendId } : record,
+                  )
+                  writeJournalRecords(nextRecords)
+                  return nextRecords
+                })
+              })
 
               setEditingRecordId(null)
               setIsJournalOpen(false)
             }}
             onDelete={() => {
               if (!editingRecord) return
+
+              // 同步软删后端镜像（尽力而为）
+              if (editingRecord.backendId) {
+                void deleteJournalFromBackend(editingRecord.backendId)
+              }
 
               setRecords((currentRecords) => {
                 const nextRecords = currentRecords.filter(

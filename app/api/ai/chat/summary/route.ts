@@ -29,12 +29,13 @@ const EMOTION_KEYS: EmotionKey[] = [
 const SYSTEM_PROMPT = `下面是一段用户和小熊的咨询对话。请把这次对话压缩成一篇第一人称短文，像用户自己写在纸上的记录。
 
 只输出一个 JSON 对象，不要输出任何其他文字、不要用 markdown 代码块。格式：
-{"emotion":"从 sad/angry/anxious/tired/confused/calm/happy/excited/moved/hopeful/grateful/content 中选最贴切的一个","content":"一篇完整短文，概括这次咨询真正谈过的事和得到的想法"}
+{"emotion":"从 sad/angry/anxious/tired/confused/calm/happy/excited/moved/hopeful/grateful/content 中选最贴切的一个","content":"一篇完整短文，概括这次咨询真正谈过的事和得到的想法","lesson":"我学到了什么（可选）","next_action":"下次怎么办（可选）","growth_evidence":"我比以前强在哪里（可选）"}
 
 要求：
 1. content 是一篇可以独立阅读的记录，不是条目列表，也不要写成对话实录。
-2. 只写对话里出现过的内容，不要编造、不要强行提炼没说过的三问。
-3. emotion 要贴合真实表达；不要因为内容负面就强行写积极。`;
+2. 只写对话里出现过的内容，不要编造。
+3. lesson / next_action / growth_evidence 是【可选】的：只有当用户在这次对话中明确表达过对应的收获、打算、或成长时，才填写对应的字段；没有提到的字段填空字符串 ""，绝不强行提炼、绝不编造。
+4. emotion 要贴合真实表达；不要因为内容负面就强行写积极。`;
 
 function parseSummary(raw: string): Partial<ChatSummaryResponse> | null {
   try {

@@ -97,3 +97,104 @@ export function aiErrorResponse(result: Extract<AiCompletionResult, { ok: false 
     { status: result.status },
   );
 }
+
+// ============================================================
+// 流式（SSE）输出：用于小熊聊天，逐段吐出 delta.content。
+// 通过 AsyncGenerator 逐 token 产出，失败时抛出可识别错误。
+// ============================================================
+
+export class AiStreamError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly code: string,
+  ) {
+    super(message);
+    this.name = "AiStreamError";
+  }
+}
+
+export async function* aiChatCompletionStream(
+  options: AiCompletionOptions,
+): AsyncGenerator<string, void, unknown> {
+  const cfg = getAiConfig();
+  if (!cfg) {
+    throw new AiStreamError("AI_NOT_CONFIGURED", 503, "AI_NOT_CONFIGURED");
+  }
+
+  const upstream = cfg.baseUrl.replace(/\/+$/, "");
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+  );
+
+  let resp: Response;
+  try {
+    resp = await fetch(`${upstream}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cfg.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        messages: options.messages,
+        temperature: options.temperature ?? 0.7,
+        ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+        stream: true,
+      }),
+      signal: controller.signal,
+    });
+  } catch {
+    clearTimeout(timer);
+    throw new AiStreamError("AI_REQUEST_FAILED", 504, "AI_REQUEST_FAILED");
+  }
+  clearTimeout(timer);
+
+  if (!resp.ok) {
+    const detail = await resp.text().catch(() => "");
+    throw new AiStreamError(
+      "AI_UPSTREAM_ERROR",
+      502,
+      detail.slice(0, 300) || "AI_UPSTREAM_ERROR",
+    );
+  }
+  if (!resp.body) {
+    throw new AiStreamError("AI_EMPTY_STREAM", 502, "AI_EMPTY_STREAM");
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const data = trimmed.slice(5).trim();
+        if (data === "[DONE]") return;
+        try {
+          const json = JSON.parse(data);
+          const delta: string | undefined =
+            json.choices?.[0]?.delta?.content;
+          if (delta) yield delta;
+        } catch {
+          // 忽略无法解析的行（keep-alive / 半包）
+        }
+      }
+    }
+  } catch {
+    throw new AiStreamError("AI_STREAM_INTERRUPTED", 504, "AI_STREAM_INTERRUPTED");
+  } finally {
+    reader.releaseLock();
+  }
+}

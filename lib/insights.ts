@@ -1,8 +1,11 @@
 import { localDateKey } from "./date";
-import { buildGrowthProfile } from "./growthProfile";
+import { buildGrowthProfile, communicationStyleFor } from "./growthProfile";
 import type {
   DiaryEntry,
+  EmotionKey,
   GrowthPoint,
+  GrowthProfile,
+  InsightsPreview,
   InsightsSnapshot,
   SupportPreferenceKey,
 } from "./types";
@@ -54,13 +57,37 @@ export function shouldAutoRefresh(
 export function buildInsightsSnapshot(
   entries: DiaryEntry[],
   supportPreference: SupportPreferenceKey | null,
+  profileOverride?: GrowthProfile,
 ): InsightsSnapshot {
   const countable = countableEntries(entries);
+  const profile: GrowthProfile = {
+    ...(profileOverride ?? buildGrowthProfile(countable, supportPreference)),
+    // communication_style 始终由 support_preference 规则映射生成（弱上下文，与 AI 无关）
+    communication_style: communicationStyleFor(supportPreference),
+  };
   return {
     included_ids: countable.map((e) => e.id),
     included_count: countable.length,
     computed_at: new Date().toISOString(),
-    profile: buildGrowthProfile(countable, supportPreference),
+    profile,
     growth: buildGrowthPoints(countable),
   };
+}
+
+/**
+ * 冷启动「初步观察」：满 7 篇前、尚无正式快照时，基于已计入笔记给出
+ * 轻量的情绪分布，让左栏不再空白。文案由前端组装，这里只给数据。
+ */
+export function buildInsightsPreview(entries: DiaryEntry[]): InsightsPreview {
+  const countable = countableEntries(entries);
+  const countByEmotion = new Map<EmotionKey, number>();
+  for (const e of countable) {
+    countByEmotion.set(e.emotion, (countByEmotion.get(e.emotion) ?? 0) + 1);
+  }
+  const top_emotions = [...countByEmotion.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([emotion, count]) => ({ emotion, count }));
+
+  return { countable: countable.length, top_emotions };
 }

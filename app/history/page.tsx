@@ -62,6 +62,8 @@ export default function HistoryPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editContent, setEditContent] = useState("");
   const [editEmotion, setEditEmotion] = useState<EmotionKey>("calm");
+  // 快捷改情绪：是否展开情绪选择器（非编辑态下的一键纠正）
+  const [emotionPickerOpen, setEmotionPickerOpen] = useState(false);
 
   // 搜索 / 筛选
   const [qInput, setQInput] = useState("");
@@ -148,10 +150,12 @@ export default function HistoryPage() {
       setExpandedId(null);
       setDetail(null);
       cancelEdit();
+      setEmotionPickerOpen(false);
       return;
     }
     setExpandedId(id);
     setDetail(null);
+    setEmotionPickerOpen(false);
     setDetailLoading(true);
     try {
       const d = await getDiary(id);
@@ -311,6 +315,28 @@ export default function HistoryPage() {
     }
   };
 
+  // 快捷改情绪：点选某个情绪后立即保存（无需进入编辑模式）
+  const changeEmotion = async (id: string, emotion: EmotionKey) => {
+    try {
+      const updated = await updateDiary(id, { emotion });
+      setDetail(updated);
+      setSummaries((prev) =>
+        prev.map((s) =>
+          s.id === id
+            ? {
+                ...s,
+                emotion: updated.emotion,
+                resilience_score: updated.resilience_score,
+              }
+            : s
+        )
+      );
+      setEmotionPickerOpen(false);
+    } catch {
+      /* 静默 */
+    }
+  };
+
   return (
     <>
       <main className="relative h-[100dvh] overflow-y-auto bg-[#141021] text-[#fff8ee]">
@@ -331,28 +357,34 @@ export default function HistoryPage() {
 
       <div className="history-split">
       <PaperSheet variant="notebook" className="min-h-[640px]">
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-          <p className="font-serif text-[10px] tracking-[0.22em] text-[#5c4739]/55">
-            每 7 篇更新一次左栏
-          </p>
+        {/* 顶部页眉区：刷新按钮 + 说明文字，紧凑排版，不与正文/背景重叠 */}
+        <div className="absolute left-[4%] right-[7.5%] top-[1.5%] z-20 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <button
             type="button"
-            className="btn-ghost"
+            className="btn-refresh"
             onClick={reloadInsights}
             disabled={insightsRefreshing}
           >
             {insightsRefreshing ? "正在重画……" : "立刻刷新左栏"}
           </button>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-serif text-[12px] tracking-[0.08em] text-[#6b5d4f]">
+            <span>每 7 篇更新一次左栏</span>
+            {!insightsLoading &&
+              insights?.snapshot &&
+              (insights?.pending_count ?? 0) > 0 && (
+                <span className="text-[#8a7156]">
+                  · 还有 {insights?.pending_count} 篇尚未计入
+                </span>
+              )}
+          </div>
         </div>
-        {!insightsLoading && (insights?.pending_count ?? 0) > 0 && (
-          <p className="mb-5 font-serif text-[0.88rem] leading-relaxed text-[#8a7156]">
-            还有 {insights?.pending_count} 篇尚未计入。
-          </p>
-        )}
-        <GrowthProfileView
-          profile={insights?.snapshot?.profile ?? null}
-          loading={insightsLoading}
-        />
+        <div className="mt-12">
+          <GrowthProfileView
+            profile={insights?.snapshot?.profile ?? null}
+            loading={insightsLoading}
+            preview={insights?.preview ?? null}
+          />
+        </div>
         <section className="mt-10">
           <h2 className="section-title">我的变化</h2>
           <p className="mt-3 font-serif text-[0.95rem] leading-relaxed text-[#5a4030]/86">
@@ -614,6 +646,62 @@ export default function HistoryPage() {
 
                       {!detailLoading && detail && (
                         <div className="space-y-4 text-[0.95rem] leading-relaxed">
+                          {editingId !== detail.id && (
+                            <>
+                              <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-2">
+                                  <span className="detail-label">情绪</span>
+                                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[rgba(90,61,43,0.15)] bg-[rgba(255,248,238,0.5)] px-3 py-1 text-[0.82rem] text-[#3b3028]">
+                                    <span
+                                      className="inline-block h-2 w-2 rounded-full"
+                                      style={{
+                                        background: getEmotion(detail.emotion).color,
+                                      }}
+                                    />
+                                    {getEmotion(detail.emotion).label}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="text-[0.82rem] text-[#8a7156] underline underline-offset-2 hover:text-[#5a4030]"
+                                  onClick={() => setEmotionPickerOpen((v) => !v)}
+                                >
+                                  改情绪
+                                </button>
+                              </div>
+
+                              {emotionPickerOpen && (
+                                <div>
+                                  <p className="detail-label">改成</p>
+                                  <div className="mt-2 flex flex-wrap gap-2">
+                                    {EMOTIONS.map((e) => (
+                                      <button
+                                        key={e.key}
+                                        type="button"
+                                        className={`draft-emotion-chip ${
+                                          e.key === detail.emotion ? "active" : ""
+                                        }`}
+                                        style={{
+                                          borderColor:
+                                            e.key === detail.emotion
+                                              ? e.color
+                                              : undefined,
+                                        }}
+                                        onClick={() => changeEmotion(detail.id, e.key)}
+                                      >
+                                        <span
+                                          className="draft-emotion-chip-dot"
+                                          style={{ background: e.color }}
+                                        />
+                                        {e.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </>
+                          )}
+
                           <div>
                             <p className="detail-label">原始日记</p>
                             {editingId === detail.id ? (

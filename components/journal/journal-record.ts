@@ -7,6 +7,8 @@ export type JournalRecord = {
   sequence: number
   createdAt: string
   updatedAt: string
+  /** 镜像到后端的日记 id；有值表示已同步，编辑走 PATCH 而非重复 POST */
+  backendId?: string
 }
 
 const STORAGE_KEY = "resilience-journal-records"

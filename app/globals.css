@@ -270,6 +270,27 @@
   background: rgba(90, 61, 43, 0.06);
 }
 
+/* 「立刻刷新左栏」：低调的浅色按钮，落在纸张左上角空白处，不抢正文视觉重心 */
+.btn-refresh {
+  padding: 0.4rem 1rem;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: #6b5d4f;
+  background: rgba(255, 252, 246, 0.72);
+  border: 1px solid rgba(90, 61, 43, 0.3);
+  backdrop-filter: blur(4px);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.btn-refresh:hover {
+  background: rgba(255, 252, 246, 0.95);
+  color: #3b3028;
+}
+.btn-refresh:disabled {
+  opacity: 0.55;
+}
+
 /* ============================================================
    唱片机
    ============================================================ */

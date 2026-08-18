@@ -9,6 +9,7 @@ import {
 import {
   buildGrowthFindings,
   buildReflectionResponse,
+  tryBuildAiReflection,
 } from "@/lib/reflection";
 import { computeScoreDetail, type GrowthHistory } from "@/lib/scores";
 import { maybeAutoRefreshInsights } from "@/lib/insightsRefresh";
@@ -106,8 +107,49 @@ export async function POST(req: Request) {
 
   // 先读历史（保存前的记录），用于生成「AI 发现」的历史对比 + 成长指数
   const entries = await loadEntries();
+
+  // 幂等去重：打字机镜像带 client_request_id 时，若已存在同键记录则更新而非新建
+  if (body.client_request_id) {
+    const existingIdx = entries.findIndex(
+      (e) => e.client_request_id === body.client_request_id,
+    );
+    if (existingIdx !== -1) {
+      const current = entries[existingIdx];
+      const updated: DiaryEntry = {
+        ...current,
+        emotion: body.emotion,
+        content: body.content,
+      };
+      entries[existingIdx] = updated;
+      await saveEntries(entries);
+      return NextResponse.json(updated, { status: 200 });
+    }
+  }
+
   const historyEmotions = entries.map((e) => e.emotion);
   const findings = buildGrowthFindings(body.emotion, body, historyEmotions);
+
+  // 「AI 共情」+「AI 发现」：优先用 LLM 基于真实内容生成，失败 / 超时回退规则版
+  const reflectionInput = {
+    lesson: body.lesson ?? "",
+    next_action: body.next_action ?? "",
+    growth_evidence: body.growth_evidence ?? "",
+  };
+  let aiResponse =
+    body.ai_response ?? buildReflectionResponse(body.emotion, reflectionInput);
+  let growthInsight = findings.growth_insight;
+  if (!body.ai_response) {
+    const ai = await tryBuildAiReflection({
+      emotion: body.emotion,
+      content: body.content,
+      input: reflectionInput,
+      historyEmotions,
+    });
+    if (ai) {
+      aiResponse = ai.ai_response;
+      growthInsight = ai.growth_insight;
+    }
+  }
 
   const history: GrowthHistory = {
     growthAreas: entries
@@ -153,13 +195,14 @@ export async function POST(req: Request) {
     reflection_score: scores.reflection,
     action_score: scores.action,
     growth_score: scores.growth,
-    ai_response: body.ai_response ?? buildReflectionResponse(body.emotion, body),
-    growth_insight: findings.growth_insight,
+    ai_response: aiResponse,
+    growth_insight: growthInsight,
     growth_area: findings.growth_area,
     score_source: scoreDetail.source,
     score_reasons: scoreDetail.reasons,
     source: body.source ?? "handwritten",
     chat_id: body.chat_id ?? null,
+    client_request_id: body.client_request_id ?? null,
     created_at: new Date().toISOString(),
   };
 

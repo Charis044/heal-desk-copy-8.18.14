@@ -1,6 +1,6 @@
 "use client";
 
-import { getChat, sendChatMessage, summarizeChat } from "@/lib/api";
+import { getChat, sendChatMessageStream, summarizeChat } from "@/lib/api";
 import { buildLocalSummary } from "@/lib/localSummary";
 import type { ChatMessage, ChatSummaryResponse } from "@/lib/types";
 import { useEffect, useRef, useState } from "react";
@@ -87,23 +87,30 @@ export default function ChatWindow({ chatId, onFinish }: ChatWindowProps) {
     setInput("");
     setError(false);
     const next: ChatMessage[] = [...messages, { role: "user", content: text }];
-    setMessages(next);
+    setMessages([...next, { role: "assistant", content: "" }]);
     setSending(true);
     try {
-      const r = await sendChatMessage({ messages: next });
-      setMessages((prev) => [
-        ...prev,
-        { role: "assistant", content: r.reply },
-      ]);
+      await sendChatMessageStream({ messages: next }, (delta) => {
+        setMessages((prev) => {
+          const copy = [...prev];
+          const last = copy[copy.length - 1];
+          copy[copy.length - 1] = { ...last, content: last.content + delta };
+          return copy;
+        });
+      });
     } catch {
       setError(true);
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content: "……好像断了一下。你再说一次范围或问题，我还在。",
-        },
-      ]);
+      setMessages((prev) => {
+        const copy = [...prev];
+        const last = copy[copy.length - 1];
+        copy[copy.length - 1] = {
+          ...last,
+          content:
+            last.content.trim() ||
+            "……好像断了一下。你再说一次范围或问题，我还在。",
+        };
+        return copy;
+      });
     } finally {
       setSending(false);
     }

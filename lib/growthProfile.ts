@@ -118,6 +118,13 @@ const COMMUNICATION_STYLES: Record<SupportPreferenceKey, string> = {
   listen_then_reflect: "先共情，再一起复盘",
 };
 
+/** communication_style 始终由 support_preference 的规则映射生成（与 AI 无关） */
+export function communicationStyleFor(
+  supportPreference: SupportPreferenceKey | null,
+): string {
+  return supportPreference ? COMMUNICATION_STYLES[supportPreference] : "";
+}
+
 /**
  * 生成成长画像。
  * @param entries 全部历史日记（时间倒序）
@@ -213,4 +220,141 @@ export function buildGrowthProfile(
   profile.patterns = patterns;
 
   return profile;
+}
+
+// ============================================================
+// LLM 版成长画像：优先用 AI 基于真实日记总结「正在发生的变化」，
+// 失败 / 未配置时由调用方回退到上面的规则版 buildGrowthProfile。
+// ============================================================
+
+const LLM_SYSTEM_PROMPT = `你是「韧芽」日记应用里负责生成「成长画像」的分析师。
+
+你会收到用户写下的一系列日记（含日期、情绪、正文、三问复盘）。请据此总结用户「正在发生的变化」，只输出一个 JSON 对象。
+
+严格要求：
+1. 这不是人格测试。不要给人定性、不要贴标签、不要说「你是一个 XX 的人」。
+2. 情绪没有好坏之分，不要因为负面情绪多就说用户状态差。
+3. 只总结日记里真实出现的变化；如果还没表现出成长，就如实写少一点，不要硬说「你变强了」。
+4. 所有内容都必须有日记依据，禁止编造。
+5. 只输出单个 JSON 对象，不要任何其他文字、不要 markdown 代码块。
+
+JSON 结构：
+{
+  "strengths": [{"label":"能力标签（≤4字，如「自我觉察」「接受反馈」）","note":"一句基于日记的具体观察"}],
+  "patterns": [{"trigger":"触发场景","before":["过去反应"],"after":["现在反应"],"summary":"一句过去 vs 现在的总结"}],
+  "growth_areas": ["正在形成的能力标签"]
+}
+
+字段约束：strengths 0~3 个；patterns 0~3 个；growth_areas 0~3 个。日记太少或没有明显变化时，返回空数组。`;
+
+function buildDiaryDigest(entries: DiaryEntry[]): string {
+  const ordered = [...entries].sort(
+    (a, b) =>
+      new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
+  );
+  const lines: string[] = [];
+  ordered.forEach((e, i) => {
+    const emo = getEmotion(e.emotion).label;
+    lines.push(
+      `【${i + 1}】${e.created_at.slice(0, 10)} · 情绪：${emo}`,
+      e.content.trim(),
+    );
+    if (e.lesson?.trim()) lines.push(`· 学到：${e.lesson.trim()}`);
+    if (e.next_action?.trim()) lines.push(`· 下次：${e.next_action.trim()}`);
+    if (e.growth_evidence?.trim())
+      lines.push(`· 成长：${e.growth_evidence.trim()}`);
+    lines.push("");
+  });
+  return lines.join("\n").trim();
+}
+
+function toStrArray(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+    .map((x) => x.trim())
+    .slice(0, 3);
+}
+
+function parseGrowthProfile(raw: string): GrowthProfile | null {
+  const extract = (() => {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      /* ignore */
+    }
+    const m = raw.match(/\{[\s\S]*\}/);
+    if (m) {
+      try {
+        return JSON.parse(m[0]);
+      } catch {
+        /* ignore */
+      }
+    }
+    return null;
+  })();
+  if (!extract || typeof extract !== "object") return null;
+
+  const o = extract as Record<string, unknown>;
+
+  const strengths = Array.isArray(o.strengths)
+    ? (o.strengths as unknown[])
+        .filter(
+          (s): s is Record<string, unknown> =>
+            !!s && typeof s === "object",
+        )
+        .map((s) => ({
+          label: String(s.label ?? "").trim(),
+          note: String(s.note ?? "").trim(),
+        }))
+        .filter((s) => s.label && s.note)
+        .slice(0, 3)
+    : [];
+
+  const patterns = Array.isArray(o.patterns)
+    ? (o.patterns as unknown[])
+        .filter(
+          (p): p is Record<string, unknown> =>
+            !!p && typeof p === "object",
+        )
+        .map((p) => ({
+          trigger: String(p.trigger ?? "").trim(),
+          before: toStrArray(p.before),
+          after: toStrArray(p.after),
+          summary: String(p.summary ?? "").trim(),
+        }))
+        .filter((p) => p.trigger && p.summary)
+        .slice(0, 3)
+    : [];
+
+  const growth_areas = toStrArray(o.growth_areas);
+
+  return { strengths, patterns, growth_areas, communication_style: "" };
+}
+
+/**
+ * 尝试用 LLM 生成成长画像。任何失败（未配置 AI / 超时 / 解析失败）返回 null，
+ * 由调用方回退到规则版。
+ */
+export async function tryBuildGrowthProfileLlm(
+  entries: DiaryEntry[],
+): Promise<GrowthProfile | null> {
+  const digest = buildDiaryDigest(entries);
+  if (!digest) return null;
+
+  const { aiChatCompletion } = await import("./ai-upstream");
+
+  const result = await aiChatCompletion({
+    messages: [
+      { role: "system", content: LLM_SYSTEM_PROMPT },
+      { role: "user", content: digest },
+    ],
+    temperature: 0.4,
+    maxTokens: 2048,
+    jsonMode: true,
+    timeoutMs: 60000,
+  });
+
+  if (!result.ok) return null;
+  return parseGrowthProfile(result.content);
 }

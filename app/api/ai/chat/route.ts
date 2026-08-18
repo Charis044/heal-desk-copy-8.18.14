@@ -1,5 +1,9 @@
 import type { ChatMessage, ChatRequest } from "@/lib/types";
-import { aiChatCompletion, aiErrorResponse } from "@/lib/ai-upstream";
+import {
+  aiChatCompletionStream,
+  AiStreamError,
+  getAiConfig,
+} from "@/lib/ai-upstream";
 import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
@@ -58,11 +62,46 @@ export async function POST(req: Request) {
     { role: "user" as const, content: latest.content },
   ];
 
-  const result = await aiChatCompletion({
-    messages: llmMessages,
-    temperature: 0.9,
-    maxTokens: 1024,
+  // 未配置 AI 时，在开启流之前直接返回 JSON 错误
+  if (!getAiConfig()) {
+    return NextResponse.json(
+      { error: "AI_NOT_CONFIGURED" },
+      { status: 503 },
+    );
+  }
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      try {
+        for await (const delta of aiChatCompletionStream({
+          messages: llmMessages,
+          temperature: 0.9,
+          maxTokens: 1024,
+        })) {
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify({ delta })}\n\n`),
+          );
+        }
+        controller.enqueue(encoder.encode(`data: [DONE]\n\n`));
+      } catch (err) {
+        const code =
+          err instanceof AiStreamError ? err.code : "AI_STREAM_FAILED";
+        controller.enqueue(
+          encoder.encode(`data: ${JSON.stringify({ error: code })}\n\n`),
+        );
+      } finally {
+        controller.close();
+      }
+    },
   });
-  if (!result.ok) return aiErrorResponse(result);
-  return NextResponse.json({ reply: result.content });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    },
+  });
 }

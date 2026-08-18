@@ -104,6 +104,8 @@ export interface DiaryEntry {
   score_reasons?: ScoreReasons;
   /** 软删除时间（ISO 8601）；有值表示在回收站中，30 天后自动清理 */
   deleted_at?: string | null;
+  /** 前端幂等键（打字机本地 id），仅手写镜像记录使用 */
+  client_request_id?: string | null;
   /** ISO 8601 字符串 */
   created_at: string;
 }
@@ -125,6 +127,8 @@ export interface CreateDiaryInput {
   ai_response?: string;
   source?: DiarySource;
   chat_id?: string | null;
+  /** 可选：前端幂等键（打字机本地 id），用于避免重复镜像 */
+  client_request_id?: string | null;
 }
 
 /** 补做三问 / 编辑记录的请求体（PATCH /api/diary/:id，字段按需传，缺省不覆盖） */
@@ -326,6 +330,16 @@ export interface InsightsResponse {
   snapshot: InsightsSnapshot | null;
   pending_count: number;
   countable_count: number;
+  /** 冷启动预览：无正式快照、但有已计入笔记时返回（用于满 7 篇前的轻量反馈） */
+  preview?: InsightsPreview | null;
+}
+
+/** 冷启动「初步观察」：满 7 篇前、尚无正式画像时的轻量数据（文案由前端组装） */
+export interface InsightsPreview {
+  /** 已计入篇数 */
+  countable: number;
+  /** 情绪分布 top（按出现次数降序，最多 3） */
+  top_emotions: { emotion: EmotionKey; count: number }[];
 }
 
 export interface GrowthResponse {

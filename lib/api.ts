@@ -213,6 +213,61 @@ export async function sendChatMessage(input: ChatRequest): Promise<ChatResponse>
   return res.json();
 }
 
+/**
+ * 流式发送一条聊天消息（POST /api/ai/chat）。
+ * 逐段回调 onDelta，直到收到 [DONE]；流中途报错时抛出。
+ */
+export async function sendChatMessageStream(
+  input: ChatRequest,
+  onDelta: (delta: string) => void,
+): Promise<void> {
+  const res = await fetch("/api/ai/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    throw new Error(`chat request failed: ${res.status}`);
+  }
+  if (!res.body) throw new Error("chat stream body missing");
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const data = trimmed.slice(5).trim();
+        if (data === "[DONE]") return;
+        try {
+          const json = JSON.parse(data) as {
+            delta?: string;
+            error?: string;
+          };
+          if (json.error) throw new Error(json.error);
+          if (json.delta) onDelta(json.delta);
+        } catch (err) {
+          if (err instanceof Error && err.message !== "Unexpected end of JSON input") {
+            throw err;
+          }
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 /** 把整段对话归纳成草稿（POST /api/ai/chat/summary） */
 export async function summarizeChat(
   input: ChatSummaryRequest

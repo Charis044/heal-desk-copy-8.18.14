@@ -2,6 +2,7 @@ import { loadEntries, saveEntries } from "@/lib/storage";
 import {
   buildGrowthFindings,
   buildReflectionResponse,
+  tryBuildAiReflection,
 } from "@/lib/reflection";
 import { computeScoreDetail, type GrowthHistory } from "@/lib/scores";
 import type { DiaryEntry, UpdateDiaryInput } from "@/lib/types";
@@ -90,6 +91,20 @@ export async function PATCH(
   const historyEmotions = others.map((e) => e.emotion);
   const findings = buildGrowthFindings(emotion, input, historyEmotions);
 
+  // 「AI 共情」+「AI 发现」：优先用 LLM 生成，失败 / 超时回退规则版
+  let aiResponse = buildReflectionResponse(emotion, input);
+  let growthInsight = findings.growth_insight;
+  const ai = await tryBuildAiReflection({
+    emotion,
+    content,
+    input,
+    historyEmotions,
+  });
+  if (ai) {
+    aiResponse = ai.ai_response;
+    growthInsight = ai.growth_insight;
+  }
+
   const history: GrowthHistory = {
     growthAreas: others
       .map((e) => e.growth_area)
@@ -122,8 +137,8 @@ export async function PATCH(
     reflection_score: scores.reflection,
     action_score: scores.action,
     growth_score: scores.growth,
-    ai_response: buildReflectionResponse(emotion, input),
-    growth_insight: findings.growth_insight,
+    ai_response: aiResponse,
+    growth_insight: growthInsight,
     growth_area: findings.growth_area,
     score_source: scoreDetail.source,
     score_reasons: scoreDetail.reasons,
